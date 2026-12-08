@@ -1,45 +1,104 @@
 ﻿#Requires -RunAsAdministrator
-param([int]$Index = 0)   # номер редакции; 0 = спросить (если редакций несколько)
+param(
+    [string]$IsoPath,     # исходный ISO; пусто = единственный .iso из папки iso\
+    [string]$OutputIso,   # куда сохранить готовый; пусто = output\<имя>-winlite.iso
+    [int]$Index = 0,      # номер редакции; 0 = спросить (если редакций несколько)
+    [string]$Payload,     # папка с installer.exe и apps.json (её готовит patcher)
+    [string]$LogFile      # лог, который читает patcher
+)
+
+# ================== ШАГИ ОБРАБОТКИ ОБРАЗА ==================
+# Новый шаг = файл в scripts\ + строка здесь. Порядок строк = порядок запуска.
+# Скрипт получает те параметры из этого набора, которые сам объявил в param():
+#   -MountDir  смонтированный образ
+#   -Root      корень проекта
+#   -Payload   папка от patcher (installer.exe, apps.json)
+$Steps = @(
+    "clear-start-pins.ps1"
+    "default-wallpaper.ps1"
+    "disable-autostart.ps1"
+    "disable-search-webview.ps1"
+    "disable-services.ps1"
+    "remove-appx.ps1"
+    "remove-edge-onedrive.ps1"
+    "remove-resume.ps1"
+    "remove-tasks.ps1"
+    "copy-installer.ps1"
+)
+# ===========================================================
+
+. "$PSScriptRoot\common.ps1"
 
 $Root     = Split-Path $PSScriptRoot -Parent
-$MountDir = Join-Path $Root "iso\MOUNT"
+$WorkDir  = Join-Path $Root "iso"
+$MountDir = Join-Path $WorkDir "MOUNT"
 $Unattend = Join-Path $Root "autounattend.xml"
 
-# --- проверки до начала, чтобы не упасть через полчаса ---
-$isos = @(Get-ChildItem (Join-Path $Root "iso") -Filter *.iso -File)
-if ($isos.Count -ne 1) { Write-Host "В папке iso должен быть ровно один .iso (сейчас: $($isos.Count))" -ForegroundColor Red; return }
-$osc = "${env:ProgramFiles(x86)}\Windows Kits\10\Assessment and Deployment Kit\Deployment Tools\amd64\Oscdimg\oscdimg.exe"
-if (-not (Get-Command oscdimg.exe -ErrorAction SilentlyContinue) -and -not (Test-Path $osc)) {
-    Write-Host "oscdimg.exe не найден: установите ADK (компонент Deployment Tools)" -ForegroundColor Red; return
-}
-if (Test-Path $Unattend) {
-    try { [xml](Get-Content $Unattend -Raw -Encoding UTF8) | Out-Null }
-    catch { Write-Host "autounattend.xml битый: $($_.Exception.Message)" -ForegroundColor Red; return }
-}
-
-# --- 1. монтирование ---
-try { & "$PSScriptRoot\mount.ps1" -Root $Root -Index $Index }
-catch { Write-Host "Монтирование не удалось: $($_.Exception.Message)" -ForegroundColor Red; return }
-
-# --- 2. все остальные скрипты из папки, по алфавиту ---
-$skip  = @("build.ps1", "mount.ps1", "unmount.ps1")
-$steps = Get-ChildItem $PSScriptRoot -Filter *.ps1 -File | Where-Object { $skip -notcontains $_.Name } | Sort-Object Name
-$failed = @()
-foreach ($s in $steps) {
-    Write-Host "`n=== $($s.Name) ===" -ForegroundColor Cyan
-    try {
-        if ((Get-Command $s.FullName).Parameters.ContainsKey("MountDir")) { & $s.FullName -MountDir $MountDir }
-        else { & $s.FullName }
+if ($LogFile) { Start-Transcript -Path $LogFile -Force | Out-Null }
+$code = 0
+try {
+    # --- пути ---
+    if (-not $IsoPath) {
+        $isos = @(Get-ChildItem $WorkDir -Filter *.iso -File)
+        if ($isos.Count -ne 1) { throw "Укажи -IsoPath или положи в папку iso ровно один .iso (сейчас: $($isos.Count))" }
+        $IsoPath = $isos[0].FullName
     }
-    catch {
-        Write-Host "ОШИБКА: $($_.Exception.Message)" -ForegroundColor Red
-        $failed += $s.Name
+    $IsoPath = (Resolve-Path $IsoPath -ErrorAction Stop).Path
+    if (-not $OutputIso) {
+        $OutputIso = Join-Path $Root "output\$([IO.Path]::GetFileNameWithoutExtension($IsoPath))-winlite.iso"
+    }
+    $OutputIso = [IO.Path]::GetFullPath($OutputIso)
+    if ($OutputIso -eq $IsoPath) { throw "Готовый ISO нельзя сохранять поверх исходного" }
+
+    # --- проверки до начала, чтобы не упасть через полчаса ---
+    $missing = @($Steps | Where-Object { -not (Test-Path (Join-Path $PSScriptRoot $_)) })
+    if ($missing) { throw "Нет скриптов из списка шагов: $($missing -join ', ')" }
+    if (-not (Find-Oscdimg)) { throw "oscdimg.exe не найден: установите ADK (компонент Deployment Tools)" }
+    if (Test-Path $Unattend) {
+        try { [xml](Get-Content $Unattend -Raw -Encoding UTF8) | Out-Null }
+        catch { throw "autounattend.xml битый: $($_.Exception.Message)" }
+    }
+
+    Write-Host "Исходный ISO: $IsoPath" -ForegroundColor Cyan
+    Write-Host "Готовый ISO:  $OutputIso" -ForegroundColor Cyan
+
+    # --- 1. монтирование ---
+    & "$PSScriptRoot\mount.ps1" -IsoPath $IsoPath -WorkDir $WorkDir -Index $Index
+
+    # --- 2. шаги из списка ---
+    $ctx = @{ MountDir = $MountDir; Root = $Root; Payload = $Payload }
+    $failed = @()
+    foreach ($name in $Steps) {
+        $path = Join-Path $PSScriptRoot $name
+        Write-Host "`n=== $name ===" -ForegroundColor Cyan
+        try {
+            $declared = (Get-Command $path).Parameters
+            $stepArgs = @{}
+            foreach ($k in $ctx.Keys) {
+                if ($declared.ContainsKey($k) -and $ctx[$k]) { $stepArgs[$k] = $ctx[$k] }
+            }
+            & $path @stepArgs
+        }
+        catch {
+            Write-Host "ОШИБКА: $($_.Exception.Message)" -ForegroundColor Red
+            $failed += $name
+        }
+    }
+
+    # --- 3. сохранение и сборка ISO ---
+    Write-Host ""
+    & "$PSScriptRoot\unmount.ps1" -WorkDir $WorkDir -OutputIso $OutputIso -Unattend $Unattend
+
+    if ($failed) {
+        Write-Host "`nСкрипты с ошибками: $($failed -join ', ')" -ForegroundColor Red
+        $code = 2
     }
 }
-
-# --- 3. сохранение и сборка ISO ---
-Write-Host ""
-try { & "$PSScriptRoot\unmount.ps1" -Root $Root }
-catch { Write-Host "Сборка не удалась: $($_.Exception.Message)" -ForegroundColor Red; return }
-
-if ($failed) { Write-Host "`nСкрипты с ошибками: $($failed -join ', ')" -ForegroundColor Red }
+catch {
+    Write-Host "`nСБОРКА ПРЕРВАНА: $($_.Exception.Message)" -ForegroundColor Red
+    $code = 1
+}
+finally {
+    if ($LogFile) { Stop-Transcript | Out-Null }
+}
+exit $code

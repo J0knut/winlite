@@ -1,28 +1,14 @@
 ﻿param(
-    [string]$Root = (Split-Path $PSScriptRoot -Parent),
-    [switch]$Discard      # выкинуть изменения и не собирать ISO
+    [Parameter(Mandatory)][string]$WorkDir,   # та же рабочая папка, что у mount.ps1
+    [string]$OutputIso,                       # куда сохранить готовый ISO
+    [string]$Unattend,                        # autounattend.xml для корня ISO (необязательно)
+    [switch]$Discard                          # выкинуть изменения и не собирать ISO
 )
 
-function Unload-MountHives([string]$MountDir) {
-    # выгружает все хайвы, чьи файлы лежат внутри MOUNT (остатки упавших скриптов)
-    $tail = $MountDir.Substring(2).TrimEnd('\') + '\'
-    $hl = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\hivelist'
-    foreach ($p in $hl.PSObject.Properties) {
-        if ($p.Name -like '\REGISTRY\*' -and $p.Value -is [string] -and
-            $p.Value.IndexOf($tail, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
-            $key = $p.Name -replace '^\\REGISTRY\\MACHINE\\', 'HKLM\' -replace '^\\REGISTRY\\USER\\', 'HKU\'
-            [gc]::Collect(); [gc]::WaitForPendingFinalizers()
-            reg unload $key 2>&1 | Out-Null
-            Write-Host "  выгружен хайв: $key" -ForegroundColor DarkYellow
-        }
-    }
-}
+. "$PSScriptRoot\common.ps1"
 
-$IsoDir   = Join-Path $Root "iso"
-$MountDir = Join-Path $IsoDir "MOUNT"
-$FilesDir = Join-Path $IsoDir "FILES"
-$OutDir   = Join-Path $Root "output"
-$Unattend = Join-Path $Root "autounattend.xml"
+$MountDir = Join-Path $WorkDir "MOUNT"
+$FilesDir = Join-Path $WorkDir "FILES"
 $work     = Join-Path $FilesDir "sources\work.wim"
 $final    = Join-Path $FilesDir "sources\install.wim"
 
@@ -33,6 +19,7 @@ if ($Discard) {
     Write-Host "Изменения отменены, образ демонтирован." -ForegroundColor Magenta
     return
 }
+if (-not $OutputIso) { throw "Не указан -OutputIso" }
 
 # --- сохранение ---
 Write-Host "Сохраняю и демонтирую образ..." -ForegroundColor Yellow
@@ -48,16 +35,13 @@ Export-WindowsImage -SourceImagePath $work -SourceIndex 1 -DestinationImagePath 
 Remove-Item $work -Force
 
 # --- autounattend.xml в корень ISO ---
-if (Test-Path $Unattend) {
+if ($Unattend -and (Test-Path $Unattend)) {
     Copy-Item $Unattend (Join-Path $FilesDir "autounattend.xml") -Force
     Write-Host "autounattend.xml добавлен." -ForegroundColor Green
 }
 
 # --- сборка ISO ---
-$oscdimg = @(
-    (Get-Command oscdimg.exe -ErrorAction SilentlyContinue).Source,
-    "${env:ProgramFiles(x86)}\Windows Kits\10\Assessment and Deployment Kit\Deployment Tools\amd64\Oscdimg\oscdimg.exe"
-) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+$oscdimg = Find-Oscdimg
 if (-not $oscdimg) { throw "oscdimg.exe не найден (нужен ADK, компонент Deployment Tools). Файлы образа лежат в $FilesDir" }
 $oscDir = Split-Path $oscdimg
 
@@ -66,15 +50,13 @@ $efi  = Join-Path $FilesDir "efi\microsoft\boot\efisys.bin"
 if (-not (Test-Path $etfs)) { $etfs = Join-Path $oscDir "etfsboot.com" }
 if (-not (Test-Path $efi))  { $efi  = Join-Path $oscDir "efisys.bin" }
 
-New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
-$isoName = (Get-ChildItem $IsoDir -Filter *.iso -File | Select-Object -First 1).BaseName
-$outIso  = Join-Path $OutDir "$isoName-winlite.iso"
-if (Test-Path $outIso) { Remove-Item $outIso -Force }
+New-Item -ItemType Directory -Path (Split-Path $OutputIso -Parent) -Force | Out-Null
+if (Test-Path $OutputIso) { Remove-Item $OutputIso -Force }
 
 Write-Host "Собираю ISO..." -ForegroundColor Yellow
-$oscArgs = "-m -o -u2 -udfver102 -bootdata:2#p0,e,b`"$etfs`"#pEF,e,b`"$efi`" -lWINLITE `"$FilesDir`" `"$outIso`""
+$oscArgs = "-m -o -u2 -udfver102 -bootdata:2#p0,e,b`"$etfs`"#pEF,e,b`"$efi`" -lWINLITE `"$FilesDir`" `"$OutputIso`""
 $p = Start-Process -FilePath $oscdimg -ArgumentList $oscArgs -NoNewWindow -Wait -PassThru
 if ($p.ExitCode -ne 0) { throw "oscdimg завершился с кодом $($p.ExitCode). Файлы образа лежат в $FilesDir" }
 
 Remove-Item $FilesDir -Recurse -Force
-Write-Host "Готово: $outIso" -ForegroundColor Green
+Write-Host "Готово: $OutputIso" -ForegroundColor Green

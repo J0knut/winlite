@@ -1,31 +1,14 @@
 ﻿param(
-    [string]$Root = (Split-Path $PSScriptRoot -Parent),
-    [int]$Index = 0      # номер редакции в install.wim; 0 = спросить
+    [Parameter(Mandatory)][string]$IsoPath,   # исходный ISO
+    [Parameter(Mandatory)][string]$WorkDir,   # рабочая папка: внутри будут MOUNT и FILES
+    [int]$Index = 0                           # номер редакции; 0 = спросить
 )
 
-function Unload-MountHives([string]$MountDir) {
-    # выгружает все хайвы, чьи файлы лежат внутри MOUNT (остатки упавших скриптов)
-    $tail = $MountDir.Substring(2).TrimEnd('\') + '\'
-    $hl = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\hivelist'
-    foreach ($p in $hl.PSObject.Properties) {
-        if ($p.Name -like '\REGISTRY\*' -and $p.Value -is [string] -and
-            $p.Value.IndexOf($tail, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
-            $key = $p.Name -replace '^\\REGISTRY\\MACHINE\\', 'HKLM\' -replace '^\\REGISTRY\\USER\\', 'HKU\'
-            [gc]::Collect(); [gc]::WaitForPendingFinalizers()
-            reg unload $key 2>&1 | Out-Null
-            Write-Host "  выгружен хайв: $key" -ForegroundColor DarkYellow
-        }
-    }
-}
+. "$PSScriptRoot\common.ps1"
 
-$IsoDir   = Join-Path $Root "iso"
-$MountDir = Join-Path $IsoDir "MOUNT"
-$FilesDir = Join-Path $IsoDir "FILES"
-
-$isos = @(Get-ChildItem $IsoDir -Filter *.iso -File)
-if ($isos.Count -ne 1) { throw "В папке iso должен быть ровно один .iso (сейчас: $($isos.Count))" }
-$iso = $isos[0].FullName
-Write-Host "ISO: $iso" -ForegroundColor Cyan
+$MountDir = Join-Path $WorkDir "MOUNT"
+$FilesDir = Join-Path $WorkDir "FILES"
+Write-Host "ISO: $IsoPath" -ForegroundColor Cyan
 
 # --- хвосты прошлого запуска ---
 New-Item -ItemType Directory -Path $MountDir -Force | Out-Null
@@ -39,17 +22,23 @@ Clear-WindowsCorruptMountPoint | Out-Null
 Get-ChildItem $MountDir -Force | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 if (Test-Path $FilesDir) { Remove-Item $FilesDir -Recurse -Force }
 
-# --- распаковка ISO в iso\FILES ---
+# --- распаковка ISO в FILES ---
 Write-Host "Копирую содержимое ISO..." -ForegroundColor Yellow
-$disk = Mount-DiskImage -ImagePath $iso -PassThru
+$wasAttached = (Get-DiskImage -ImagePath $IsoPath).Attached
+if (-not $wasAttached) { Mount-DiskImage -ImagePath $IsoPath | Out-Null }
 try {
     $letter = $null
-    for ($i = 0; $i -lt 10 -and -not $letter; $i++) { Start-Sleep 1; $letter = ($disk | Get-Volume).DriveLetter }
+    for ($i = 0; $i -lt 10 -and -not $letter; $i++) {
+        $letter = (Get-DiskImage -ImagePath $IsoPath | Get-Volume).DriveLetter
+        if (-not $letter) { Start-Sleep 1 }
+    }
     if (-not $letter) { throw "Не удалось получить букву диска смонтированного ISO" }
     robocopy "$($letter):\." $FilesDir /E /NFL /NDL /NJH /NJS /NP | Out-Null
     if ($LASTEXITCODE -ge 8) { throw "robocopy завершился с кодом $LASTEXITCODE" }
 }
-finally { Dismount-DiskImage -ImagePath $iso | Out-Null }
+finally {
+    if (-not $wasAttached) { Dismount-DiskImage -ImagePath $IsoPath | Out-Null }
+}
 attrib -r "$FilesDir\*" /s /d
 
 # --- выбор редакции ---
@@ -62,7 +51,9 @@ $images | Format-Table ImageIndex, ImageName -AutoSize | Out-Host
 if ($Index -eq 0) {
     if ($images.Count -eq 1) { $Index = 1 } else { $Index = [int](Read-Host "Номер редакции") }
 }
-Write-Host "Редакция: $(($images | Where-Object ImageIndex -eq $Index).ImageName)" -ForegroundColor Cyan
+$chosen = $images | Where-Object ImageIndex -eq $Index
+if (-not $chosen) { throw "В образе нет редакции с номером $Index" }
+Write-Host "Редакция: $($chosen.ImageName)" -ForegroundColor Cyan
 
 # --- в образе остаётся только выбранная редакция (ESD тоже превращается в WIM) ---
 $work = Join-Path $FilesDir "sources\work.wim"
