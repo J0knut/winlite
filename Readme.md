@@ -31,5 +31,11 @@
 **Windows 11
 ## Запуск
 - Положить исходный .iso файл в папку iso
-- Запустить scripts\build.ps1
-- Set-ExecutionPolicy -Scope Process Bypass -Force
+- Запустить powershell от имени администратора
+- Выполнить команду "Set-ExecutionPolicy -Scope Process Bypass -Force"
+- Запустить scripts\build.ps1 (&"pathfile")
+
+## Requirements
+- ADK
+- Python
+- Оригинальный образ win11_25h2
