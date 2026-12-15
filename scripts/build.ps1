@@ -20,9 +20,12 @@ $Steps = @(
     "disable-search-webview.ps1"
     "disable-services.ps1"
     "remove-appx.ps1"
+    "remove-store-search.ps1"
     "remove-edge-onedrive.ps1"
     "remove-resume.ps1"
     "remove-tasks.ps1"
+    "user-defaults.ps1"
+    "policies.ps1"
     "copy-installer.ps1"
 )
 # ===========================================================

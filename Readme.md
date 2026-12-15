@@ -30,10 +30,7 @@
 
 **Windows 11
 ## Запуск
-- Положить исходный .iso файл в папку iso
-- Запустить powershell от имени администратора
-- Выполнить команду "Set-ExecutionPolicy -Scope Process Bypass -Force"
-- Запустить scripts\build.ps1 (&"pathfile")
+- В корне проекта запустить файл patcher.exe
 
 ## Requirements
 - ADK

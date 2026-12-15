@@ -26,5 +26,13 @@
 "WpnService",
 "whesvc",
 "OneSyncSvc",
-"LanmanServer"
+"LanmanServer",
+
+"lfsvc",
+"LicenseManager",
+"wuqisvc",
+"DusmSvc",
+"WSAIFabricSvc",
+"QWAVE",
+"midisrv"
 ]
